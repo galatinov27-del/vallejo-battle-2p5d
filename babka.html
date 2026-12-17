@@ -50,13 +50,73 @@ void main(){
 const FS_WALL=`
 precision highp float;
 uniform sampler2D uBG;
+uniform sampler2D uData;
 uniform vec2 uTilt;
+uniform vec2 uShift;
+uniform vec2 uWallOff;
+uniform vec2 uFgOff;
+uniform vec2 uBreath;
 varying vec2 vUV;
+
+uniform vec2 uBeam;
+uniform float uBeamR;
+const vec3 BEAM_TINT=vec3(1.0,0.955,0.878);
+float beamAt(vec2 s){
+  vec2 d=(s-uBeam)*vec2(0.5625,1.0);
+  float r=length(d)/uBeamR;
+  float hot=1.0-smoothstep(0.0,0.42,r);
+  float cone=1.0-smoothstep(0.30,1.0,r);
+  float spill=1.0-smoothstep(0.7,2.1,r);
+  return 0.75*hot*hot + 0.85*cone + 0.20*spill;
+}
+vec3 applyLight(vec3 col, float beam, float shade, vec3 amb){
+  vec3 lit=col*BEAM_TINT*(beam*shade)*1.05;
+  vec3 dark=col*amb;
+  vec3 o=lit + dark*(1.0-clamp(beam*0.75,0.0,1.0));
+  return o/(1.0+0.55*max(o-0.55,0.0));
+}
+float lumaH(vec3 c){return dot(c,vec3(0.30,0.55,0.15));}
+
+float fgMask(vec2 q){
+  vec2 an=vec2(0.5,0.74);
+  q=an+(q-an)/uBreath;
+  return texture2D(uData,q).g;
+}
 void main(){
   vec3 col=texture2D(uBG,vUV).rgb;
-  float g=dot(vUV-0.5, normalize(vec2(-0.6,-0.8)+uTilt*vec2(0.9,0.6)));
-  col*=1.0+0.07*g;
-  gl_FragColor=vec4(col,1.0);
+  vec2 s=vUV+uTilt*uShift;
+  // relief normal from plate luminance (carved wood, cracked plaster)
+  vec2 tx=vec2(2.5/1148.0,2.5/2040.0);
+  float hx1=lumaH(texture2D(uBG,vUV+vec2(tx.x,0.0)).rgb), hx0=lumaH(texture2D(uBG,vUV-vec2(tx.x,0.0)).rgb);
+  float hy1=lumaH(texture2D(uBG,vUV+vec2(0.0,tx.y)).rgb), hy0=lumaH(texture2D(uBG,vUV-vec2(0.0,tx.y)).rgb);
+  vec2 g=vec2(hx1-hx0,hy1-hy0);
+  vec3 N=normalize(vec3(-g*9.0,1.0));
+  vec2 dl=(uBeam-s)*vec2(0.5625,1.0);
+  float dist=length(dl);
+  vec3 L=normalize(vec3(dl/max(dist,1e-4)*0.85, 0.55+0.9*exp(-dist*dist*6.0)));
+  float ndl=max(dot(N,L),0.0);
+  float flatndl=L.z;
+  float relief=clamp(ndl/max(flatndl,0.05),0.35,1.9);
+  vec3 Hv=normalize(L+vec3(0.0,0.0,1.0));
+  float spec=pow(max(dot(N,Hv),0.0),28.0)*0.35;
+  // cast shadow: march from this wall point toward the flashlight; if the protruding woman is hit, it's in shadow
+  vec2 q0=vUV-uFgOff;
+  vec2 toL=uBeam-s;
+  float dl2=length(toL*vec2(0.5625,1.0));
+  vec2 dirL=toL/max(length(toL),1e-4);
+  float occ=0.0;
+  for(int i=1;i<=10;i++){
+    float t=float(i)/10.0;
+    float len=(0.012+0.10*t)*smoothstep(0.0,0.12,dl2);
+    float m=fgMask(q0+dirL*len);
+    occ=max(occ, m*(1.0-0.45*t));
+  }
+  float beam=beamAt(s);
+  float shade=1.0-0.88*smoothstep(0.15,0.7,occ);
+  vec3 c2=col*relief;
+  vec3 lit=applyLight(c2, beam, shade, vec3(0.11,0.115,0.135));
+  lit+=BEAM_TINT*spec*beam*shade;
+  gl_FragColor=vec4(lit,1.0);
 }`;
 const VS_ROOM=`
 attribute vec2 aUV;
@@ -78,8 +138,39 @@ uniform sampler2D uBG;
 uniform vec4 uAp;
 uniform vec2 uWallOff;
 uniform float uFlick;
+uniform sampler2D uData;
+uniform vec2 uFgOff;
+uniform vec2 uBreath;
+uniform vec2 uTilt;
+uniform vec2 uShift;
+uniform float uZoom;
 varying vec2 vUV;
 varying vec2 vP;
+
+uniform vec2 uBeam;
+uniform float uBeamR;
+const vec3 BEAM_TINT=vec3(1.0,0.955,0.878);
+float beamAt(vec2 s){
+  vec2 d=(s-uBeam)*vec2(0.5625,1.0);
+  float r=length(d)/uBeamR;
+  float hot=1.0-smoothstep(0.0,0.42,r);
+  float cone=1.0-smoothstep(0.30,1.0,r);
+  float spill=1.0-smoothstep(0.7,2.1,r);
+  return 0.75*hot*hot + 0.85*cone + 0.20*spill;
+}
+vec3 applyLight(vec3 col, float beam, float shade, vec3 amb){
+  vec3 lit=col*BEAM_TINT*(beam*shade)*1.05;
+  vec3 dark=col*amb;
+  vec3 o=lit + dark*(1.0-clamp(beam*0.75,0.0,1.0));
+  return o/(1.0+0.55*max(o-0.55,0.0));
+}
+float lumaH(vec3 c){return dot(c,vec3(0.30,0.55,0.15));}
+
+float fgMask(vec2 q){
+  vec2 an=vec2(0.5,0.74);
+  q=an+(q-an)/uBreath;
+  return texture2D(uData,q).g;
+}
 void main(){
   vec2 ip=vP - uWallOff;
   vec2 e=step(uAp.xy,ip)*step(ip,uAp.zw);
@@ -91,6 +182,28 @@ void main(){
   float w2=exp(-r*r*22.0);
   col*=1.0+(uFlick-1.0)*(0.15+0.85*w2);
   col+=vec3(1.0,0.60,0.28)*max(uFlick-1.0,0.0)*w*0.35;
+  vec2 s=vP;
+  // room is deeper: shadow of her silhouette thrown onto the back room, longer throw
+  vec2 q0=vP-uFgOff;
+  vec2 toL=uBeam-s;
+  float dl2=length(toL*vec2(0.5625,1.0));
+  vec2 dirL=toL/max(length(toL),1e-4);
+  float occ=0.0;
+  for(int i=1;i<=10;i++){
+    float t=float(i)/10.0;
+    float len=(0.02+0.16*t)*smoothstep(0.0,0.12,dl2);
+    occ=max(occ, fgMask(q0+dirL*len)*(1.0-0.4*t));
+  }
+  float beam=beamAt(s);
+  float shade=1.0-0.85*smoothstep(0.15,0.7,occ);
+  vec3 amb=vec3(0.10,0.105,0.125);
+  vec3 lit=applyLight(col, beam*0.92, shade, amb);
+  // candle keeps glowing in the dark
+  float cr=length((s-cp)*vec2(0.5625,1.0));
+  float glow=exp(-cr*cr*55.0)*0.55 + exp(-cr*cr*9.0)*0.22;
+  lit+=vec3(1.0,0.58,0.26)*glow*uFlick*(1.0-0.6*clamp(beam,0.0,1.0));
+  lit+=vec3(1.0,0.72,0.40)*w*0.9*uFlick;
+  col=lit;
   vec2 dd=min(ip-uAp.xy, uAp.zw-ip);
   float edge=min(dd.x, dd.y*0.5625);
   float sh=smoothstep(0.022,0.0,edge);
@@ -122,7 +235,28 @@ precision highp float;
 uniform sampler2D uFG;
 uniform sampler2D uData;
 uniform vec2 uTilt;
+uniform vec2 uScrOff;
 varying vec2 vUV;
+
+uniform vec2 uBeam;
+uniform float uBeamR;
+const vec3 BEAM_TINT=vec3(1.0,0.955,0.878);
+float beamAt(vec2 s){
+  vec2 d=(s-uBeam)*vec2(0.5625,1.0);
+  float r=length(d)/uBeamR;
+  float hot=1.0-smoothstep(0.0,0.42,r);
+  float cone=1.0-smoothstep(0.30,1.0,r);
+  float spill=1.0-smoothstep(0.7,2.1,r);
+  return 0.75*hot*hot + 0.85*cone + 0.20*spill;
+}
+vec3 applyLight(vec3 col, float beam, float shade, vec3 amb){
+  vec3 lit=col*BEAM_TINT*(beam*shade)*1.05;
+  vec3 dark=col*amb;
+  vec3 o=lit + dark*(1.0-clamp(beam*0.75,0.0,1.0));
+  return o/(1.0+0.55*max(o-0.55,0.0));
+}
+float lumaH(vec3 c){return dot(c,vec3(0.30,0.55,0.15));}
+
 void main(){
   vec4 t=texture2D(uFG,vUV);
   if(t.a<0.004) discard;
@@ -132,9 +266,27 @@ void main(){
   float zy1=texture2D(uData,vUV+vec2(0.0,tx.y)).r, zy0=texture2D(uData,vUV-vec2(0.0,tx.y)).r;
   vec2 g=vec2(zx1-zx0, zy1-zy0);
   vec2 L=normalize(vec2(-0.45,-0.7)+uTilt*vec2(0.6,0.4));
-  float s=dot(normalize(vec3(-g*6.0,1.0)), normalize(vec3(L,0.9)));
-  col*=1.0+(s-0.75)*0.10;
-  gl_FragColor=vec4(col*t.a, t.a);
+  vec2 s=vUV+uScrOff;
+  vec2 dl=(uBeam-s)*vec2(0.5625,1.0);
+  float dist=length(dl);
+  vec3 Ln=normalize(vec3(dl/max(dist,1e-4)*0.8, 0.6+0.8*exp(-dist*dist*6.0)));
+  vec3 N=normalize(vec3(-g*7.0,1.0));
+  float ndl=max(dot(N,Ln),0.0);
+  float relief=clamp(ndl/max(Ln.z,0.05),0.4,1.8);
+  vec3 Hv=normalize(Ln+vec3(0.0,0.0,1.0));
+  float lum=dot(col,vec3(0.3,0.59,0.11));
+  float spec=pow(max(dot(N,Hv),0.0),24.0)*0.22*(0.4+lum);
+  float beam=beamAt(s);
+  vec3 lit=applyLight(col*relief, beam, 1.0, vec3(0.12,0.12,0.14));
+  lit+=BEAM_TINT*spec*beam;
+  // cold eerie glint in her pale eyes, visible even in the dark
+  float e1=length((vUV-vec2(688.0/1530.0,1114.0/2720.0))*vec2(0.5625*1530.0/1530.0*1.0,1.0)*vec2(1.0,1.0));
+  vec2 p1=(vUV-vec2(690.0/1530.0,1115.0/2720.0))*vec2(1530.0,2720.0);
+  vec2 p2=(vUV-vec2(880.0/1530.0,1110.0/2720.0))*vec2(1530.0,2720.0);
+  float eyes=exp(-dot(p1,p1)/90.0)+exp(-dot(p2,p2)/90.0);
+  float pale=smoothstep(0.25,0.6,lum);
+  lit+=vec3(0.62,0.80,0.95)*eyes*pale*0.55*(1.0-0.5*clamp(beam,0.0,1.0));
+  gl_FragColor=vec4(lit*t.a, t.a);
 }`;
 const VS_QUAD=`attribute vec2 aP; varying vec2 vC; void main(){vC=aP; gl_Position=vec4(aP,0.0,1.0);}`;
 const FS_SHADOW=`
@@ -175,13 +327,36 @@ uniform sampler2D uBG;
 uniform vec4 uRect;
 uniform vec2 uWallOff;
 uniform vec4 uAp;
+
+uniform vec2 uBeam;
+uniform float uBeamR;
+const vec3 BEAM_TINT=vec3(1.0,0.955,0.878);
+float beamAt(vec2 s){
+  vec2 d=(s-uBeam)*vec2(0.5625,1.0);
+  float r=length(d)/uBeamR;
+  float hot=1.0-smoothstep(0.0,0.42,r);
+  float cone=1.0-smoothstep(0.30,1.0,r);
+  float spill=1.0-smoothstep(0.7,2.1,r);
+  return 0.75*hot*hot + 0.85*cone + 0.20*spill;
+}
+vec3 applyLight(vec3 col, float beam, float shade, vec3 amb){
+  vec3 lit=col*BEAM_TINT*(beam*shade)*1.05;
+  vec3 dark=col*amb;
+  vec3 o=lit + dark*(1.0-clamp(beam*0.75,0.0,1.0));
+  return o/(1.0+0.55*max(o-0.55,0.0));
+}
+float lumaH(vec3 c){return dot(c,vec3(0.30,0.55,0.15));}
+
 void main(){
   vec2 ip=vec2((vC.x-uRect.x)/uRect.z, (uRect.y-vC.y)/uRect.w) - uWallOff;
   float top=uAp.w-0.0015;
   if(ip.y<top || ip.x<80.0/1530.0 || ip.x>1450.0/1530.0 || ip.y>2270.0/2720.0) discard;
   float a=smoothstep(top, top+0.0025, ip.y);
   vec3 col=texture2D(uBG, ip).rgb;
-  gl_FragColor=vec4(col*a,a);
+  vec2 s=ip+uWallOff;
+  float beam=beamAt(s);
+  vec3 lit=applyLight(col, beam, 1.0, vec3(0.11,0.115,0.135));
+  gl_FragColor=vec4(lit*a,a);
 }`;
 const VS_DUST=`
 attribute vec2 aP;
@@ -200,10 +375,33 @@ const FS_DUST=`
 precision highp float;
 varying vec2 vC;
 uniform float uBright;
+uniform vec2 uPos2;
+
+uniform vec2 uBeam;
+uniform float uBeamR;
+const vec3 BEAM_TINT=vec3(1.0,0.955,0.878);
+float beamAt(vec2 s){
+  vec2 d=(s-uBeam)*vec2(0.5625,1.0);
+  float r=length(d)/uBeamR;
+  float hot=1.0-smoothstep(0.0,0.42,r);
+  float cone=1.0-smoothstep(0.30,1.0,r);
+  float spill=1.0-smoothstep(0.7,2.1,r);
+  return 0.75*hot*hot + 0.85*cone + 0.20*spill;
+}
+vec3 applyLight(vec3 col, float beam, float shade, vec3 amb){
+  vec3 lit=col*BEAM_TINT*(beam*shade)*1.05;
+  vec3 dark=col*amb;
+  vec3 o=lit + dark*(1.0-clamp(beam*0.75,0.0,1.0));
+  return o/(1.0+0.55*max(o-0.55,0.0));
+}
+float lumaH(vec3 c){return dot(c,vec3(0.30,0.55,0.15));}
+
 void main(){
   float a=1.0-smoothstep(0.0,1.0,length(vC));
   a*=a;
-  gl_FragColor=vec4(vec3(1.0,0.86,0.66)*a*uBright, a*uBright);
+  float beam=clamp(beamAt(uPos2),0.0,1.6);
+  float b=uBright*(0.06+1.5*beam);
+  gl_FragColor=vec4(vec3(1.0,0.92,0.80)*a*b, a*b);
 }`;
 
 function compile(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){qc.errors.push('shader: '+gl.getShaderInfoLog(s));}return s;}
@@ -241,6 +439,9 @@ loadTex(DATA_SRC,t=>{tex.data=t;done();});
 const q=new URLSearchParams(location.search);
 const demo=q.get('demo');qc.demo=demo;
 const DEMO={center:[0,0],left:[-1,0],right:[1,0],up:[0,-0.8],down:[0,0.8]};
+const FLASH={'flash-center':[0.50,0.40],'flash-left':[0.13,0.62],'flash-right':[0.87,0.60],'flash-low':[0.50,0.76]};
+const flashDemo=!!(demo && FLASH[demo]);
+let ptr=null, ptrTime=-1e9;
 let target=[0,0], cur=[0,0], vel=[0,0];
 let gyro=[0,0], gyroActive=false, base=null, drag=[0,0], dragging=false, lastP=null, hover=[0,0], hasHover=false;
 const pill=document.getElementById('gyro');
@@ -265,8 +466,13 @@ if(needsPerm && !demo){
   pill.addEventListener('click',ask);pill.addEventListener('touchend',ask,{passive:false});
 }else if(!demo){ bindGyro(); }
 
-function pd(e){dragging=true;lastP=[e.clientX,e.clientY];}
+function pd(e){dragging=true;lastP=[e.clientX,e.clientY];ptr=toImg(e);ptrTime=performance.now();}
+function toImg(e){
+  const cx=e.clientX/innerWidth*2-1, cy=1-e.clientY/innerHeight*2;
+  return [(cx-rect[0])/rect[2], (rect[1]-cy)/rect[3]];
+}
 function pm(e){
+  if(dragging || e.pointerType==='mouse'){ ptr=toImg(e); ptrTime=performance.now(); }
   if(dragging){const dx=(e.clientX-lastP[0])/innerWidth, dy=(e.clientY-lastP[1])/innerHeight;lastP=[e.clientX,e.clientY];
     drag[0]=Math.max(-1,Math.min(1,drag[0]+dx*2.6)); drag[1]=Math.max(-1,Math.min(1,drag[1]+dy*2.6));}
   else if(e.pointerType==='mouse'){hasHover=true;hover=[(e.clientX/innerWidth-0.5)*2,(e.clientY/innerHeight-0.5)*2];}
@@ -291,11 +497,11 @@ function U(p,n){return gl.getUniformLocation(p,n);}
 function drawMesh(p,m){gl.bindBuffer(gl.ARRAY_BUFFER,m.b);const a=gl.getAttribLocation(p,'aUV');gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,m.n);}
 function drawQuad(p){gl.bindBuffer(gl.ARRAY_BUFFER,quad);const a=gl.getAttribLocation(p,'aP');gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,6);}
 
-const t0=performance.now();let last=t0;
+const t0=performance.now();let last=t0;let beamCur=[0.5,0.43];
 function frame(now){
   const t=demo?3.7:(now-t0)/1000;
   const dt=Math.min(0.05,(now-last)/1000);last=now;
-  if(demo && DEMO[demo]){target=DEMO[demo].slice();}
+  if(demo && DEMO[demo]){target=DEMO[demo].slice();} else if(flashDemo){target=[0,0];}
   else{
     if(!dragging && !gyroActive){drag[0]*=Math.pow(0.25,dt);drag[1]*=Math.pow(0.25,dt);}
     const hv=hasHover&&!dragging?hover:[0,0];
@@ -314,6 +520,21 @@ function frame(now){
   const br=[1+0.0025*Math.sin(t*2*Math.PI/4.6), 1+0.0045*Math.sin(t*2*Math.PI/4.6)];
   const sway=[0.0012*Math.sin(t*2*Math.PI/7.3), 0.0014*Math.sin(t*2*Math.PI/4.6+0.8)];
   const wallOff=[tilt[0]*P.wallShift[0], tilt[1]*P.wallShift[1]];
+  let beamT;
+  if(flashDemo){ beamT=FLASH[demo].slice(); }
+  else{
+    const recent=ptr && (dragging || (now-ptrTime)<3500);
+    if(recent){ beamT=[ptr[0]+tilt[0]*0.06, ptr[1]+tilt[1]*0.05]; }
+    else{
+      beamT=[0.50+tilt[0]*0.34+0.17*Math.sin(t*2*Math.PI/6.7), 0.43+tilt[1]*0.26+0.12*Math.sin(t*2*Math.PI/8.9+0.7)];
+    }
+  }
+  beamT[0]=Math.max(-0.05,Math.min(1.05,beamT[0])); beamT[1]=Math.max(-0.05,Math.min(1.05,beamT[1]));
+  for(let i=0;i<2;i++){ beamCur[i]+=(beamT[i]-beamCur[i])*(flashDemo?1:(1-Math.pow(0.002,dt))); }
+  if(flashDemo){beamCur=beamT.slice();}
+  const beam=beamCur, beamR=0.30;
+  qc.beam=[+beam[0].toFixed(3),+beam[1].toFixed(3)];
+  const setB=(p)=>{gl.uniform2f(U(p,'uBeam'),beam[0],beam[1]);gl.uniform1f(U(p,'uBeamR'),beamR);};
 
   gl.viewport(0,0,RW,RH);
   gl.disable(gl.BLEND);
@@ -324,6 +545,11 @@ function frame(now){
   gl.uniform4fv(U(pWall,'uRect'),rect);
   gl.uniform2f(U(pWall,'uTilt'),tilt[0],tilt[1]);
   gl.uniform2fv(U(pWall,'uShift'),P.wallShift);
+  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,tex.data);gl.uniform1i(U(pWall,'uData'),1);
+  gl.uniform2fv(U(pWall,'uWallOff'),wallOff);
+  gl.uniform2fv(U(pWall,'uFgOff'),[tilt[0]*P.fgShift[0]+sway[0], tilt[1]*P.fgShift[1]+sway[1]]);
+  gl.uniform2f(U(pWall,'uBreath'),br[0],br[1]);
+  setB(pWall);
   drawMesh(pWall,wallMesh);
 
   const fgOff=[tilt[0]*P.fgShift[0]+sway[0], tilt[1]*P.fgShift[1]+sway[1]];
@@ -336,7 +562,7 @@ function frame(now){
   gl.uniform2f(U(pSH,'uShOff'),P.shadowBase[0]-tilt[0]*P.shadowTilt[0], P.shadowBase[1]-tilt[1]*P.shadowTilt[1]);
   gl.uniform2f(U(pSH,'uBreath'),br[0],br[1]);
   gl.uniform4fv(U(pSH,'uAp'),AP);
-  gl.uniform1f(U(pSH,'uStrength'),1.0);
+  gl.uniform1f(U(pSH,'uStrength'),0.35);
   drawQuad(pSH);
   gl.disable(gl.BLEND);
 
@@ -349,17 +575,24 @@ function frame(now){
   gl.uniform4fv(U(pRoom,'uAp'),AP);
   gl.uniform2fv(U(pRoom,'uWallOff'),wallOff);
   gl.uniform1f(U(pRoom,'uFlick'),fl);
+  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,tex.data);gl.uniform1i(U(pRoom,'uData'),1);
+  gl.uniform2fv(U(pRoom,'uFgOff'),fgOff);
+  gl.uniform2f(U(pRoom,'uBreath'),br[0],br[1]);
+  setB(pRoom);
   drawMesh(pRoom,roomMesh);
 
   gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);
   gl.useProgram(pDU);
+  setB(pDU);
   gl.uniform4fv(U(pDU,'uRect'),rect);
   gl.uniform1f(U(pDU,'uAspect'),RW/RH);
   for(const m of motes){
     const x=m.x+0.03*Math.sin(t*0.21*m.sp+m.ph), y=(m.y - t*0.006*m.sp)%1;
     const yy=y<0?y+1:y;
     const par=0.3+m.z*0.5;
-    gl.uniform2f(U(pDU,'uPos'),x+tilt[0]*0.012*par,yy+tilt[1]*0.008*par);
+    const mx=x+tilt[0]*0.012*par;
+    gl.uniform2f(U(pDU,'uPos'),mx,yy+tilt[1]*0.008*par);
+    gl.uniform2f(U(pDU,'uPos2'),mx,yy+tilt[1]*0.008*par);
     gl.uniform1f(U(pDU,'uSize'),(0.0020+0.0032*m.z)*rect[2]);
     gl.uniform1f(U(pDU,'uBright'),(0.08+0.18*m.z)*(0.6+0.4*Math.sin(t*0.7+m.ph)));
     drawQuad(pDU);
@@ -376,6 +609,8 @@ function frame(now){
   gl.uniform1f(U(pFG,'uPivot'),P.pivot);
   gl.uniform2fv(U(pFG,'uSway'),sway);
   gl.uniform2f(U(pFG,'uBreath'),br[0],br[1]);
+  gl.uniform2fv(U(pFG,'uScrOff'),fgOff);
+  setB(pFG);
   drawMesh(pFG,fgMesh);
 
   gl.useProgram(pRail);
@@ -383,6 +618,7 @@ function frame(now){
   gl.uniform4fv(U(pRail,'uRect'),rect);
   gl.uniform2fv(U(pRail,'uWallOff'),wallOff);
   gl.uniform4fv(U(pRail,'uAp'),AP);
+  setB(pRail);
   drawQuad(pRail);
   gl.disable(gl.BLEND);
 
