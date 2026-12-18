@@ -87,7 +87,7 @@
   <div class="hud-head">
     <div>
       <div class="title">САТИРА 3D · ЛЕНТИКУЛЯР</div>
-      <div class="sub">Наклоняй телефон · тряхни — слюнка закачается</div>
+      <div class="sub">Наклоняй телефон · листай свайпом</div>
     </div>
     <button id="hideHudBtn" class="btn" style="padding:6px 10px;font-size:11px;">Скрыть HUD</button>
   </div>
@@ -105,7 +105,6 @@
   </div>
   <div class="row">
     <button id="fxBtn" class="btn active">Эффекты: ВКЛ</button>
-    <button id="shakeBtn" class="btn">Тряхнуть</button>
     <button id="gyroBtn" class="btn">Включить гироскоп</button>
   </div>
 </div>
@@ -124,7 +123,7 @@
   };
 
   const VERT_SRC = "attribute vec2 aPos;\nvarying vec2 vUv;\nvoid main() {\n  vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);\n  gl_Position = vec4(aPos, 0.0, 1.0);\n}\n";
-  const FRAG_SRC = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n\nvarying vec2 vUv;\n\nuniform sampler2D uSceneA; // Trump 2K\nuniform sampler2D uSceneB; // Putin 2K\nuniform sampler2D uDepth;  // R = Trump depth, G = Putin depth\n\nuniform vec2 uRes;\nuniform vec2 uTilt;       // x in [-1, 1], y in [-1, 1]\nuniform float uTime;\nuniform float uStrength;  // 0.5 .. 1.5\nuniform float uMode;      // 0.0 = Lenticular, 1.0 = Trump Only, 2.0 = Putin Only\nuniform float uEffects;   // 0.0 = Off, 1.0 = On\nuniform sampler2D uTitleDots; // F\u00b7R\u00b7I\u00b7E\u00b7N\u00b7D\u00b7S sitcom style (RGBA)\nuniform sampler2D uTitleGold; // FRIENDS luxury gold (RGBA)\nuniform float uTitleStyle;    // 0.0 = F\u00b7R\u00b7I\u00b7E\u00b7N\u00b7D\u00b7S, 1.0 = Gold, 2.0 = Off\nuniform vec2 uDroolPts[6];   // rope nodes, offsets from anchor in image UV (y down)\nuniform float uDroolLen;     // current arc length / rest arc length\n\nfloat hash12(vec2 p) {\n    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n    p3 += dot(p3, p3.yzx + 33.33);\n    return fract((p3.x + p3.y) * p3.z);\n}\n\nvec2 hash22(vec2 p) {\n    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));\n    p3 += dot(p3, p3.yzx + 33.33);\n    return fract((p3.xx + p3.yz) * p3.zy);\n}\n\nfloat vnoise(vec2 p) {\n    vec2 i = floor(p);\n    vec2 f = fract(p);\n    vec2 u = f * f * (3.0 - 2.0 * f);\n    float a = hash12(i);\n    float b = hash12(i + vec2(1.0, 0.0));\n    float c = hash12(i + vec2(0.0, 1.0));\n    float d = hash12(i + vec2(1.0, 1.0));\n    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);\n}\n\nfloat fbm(vec2 p) {\n    float v = 0.0;\n    float a = 0.5;\n    mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);\n    for (int i = 0; i < 4; i++) {\n        v += a * vnoise(p);\n        p = rot * p * 2.03 + vec2(17.1, 31.7);\n        a *= 0.5;\n    }\n    return v;\n}\n\nvec2 coverUv(vec2 screenUv, vec2 res) {\n    float screenAsp = res.x / max(res.y, 1.0);\n    float imgAsp = 0.5625; // 9:16\n    vec2 uv = screenUv - 0.5;\n    if (screenAsp > imgAsp) {\n        uv.y *= imgAsp / screenAsp;\n    } else {\n        uv.x *= screenAsp / imgAsp;\n    }\n    // Gentle zoom margin so parallax never hits texture borders\n    uv *= 0.91;\n    return uv + 0.5;\n}\n\n// 14-step Parallax Occlusion Mapping (POM) for clean 4-plane depth without halo tears\nvec2 parallaxUvA(vec2 uv, vec2 tilt, out float outDepth) {\n    vec2 v = tilt * vec2(0.048, 0.032);\n    float refZ = 0.46;\n    const int STEPS = 20;\n    float dz = 1.0 / float(STEPS);\n\n    vec2 pStart = uv + v * (1.0 - refZ);\n    vec2 dp = -v * dz;\n\n    float z = 1.0;\n    vec2 p = pStart;\n    float prevDiff = 1.0;\n    vec2 prevP = p;\n    float hitD = 0.0;\n\n    for (int i = 0; i < STEPS; i++) {\n        float d = texture2D(uDepth, clamp(p, 0.003, 0.997)).r;\n        float diff = z - d;\n        if (diff <= 0.0) {\n            float t = clamp(prevDiff / max(prevDiff - diff, 0.0001), 0.0, 1.0);\n            p = mix(prevP, p, t);\n            hitD = texture2D(uDepth, clamp(p, 0.003, 0.997)).r;\n            outDepth = hitD;\n            return clamp(p, 0.003, 0.997);\n        }\n        prevDiff = diff;\n        prevP = p;\n        p += dp;\n        z -= dz;\n    }\n    outDepth = texture2D(uDepth, clamp(p, 0.003, 0.997)).r;\n    return clamp(p, 0.003, 0.997);\n}\n\nvec2 parallaxUvB(vec2 uv, vec2 tilt, out float outDepth) {\n    vec2 v = tilt * vec2(0.052, 0.034);\n    float refZ = 0.42;\n    const int STEPS = 20;\n    float dz = 1.0 / float(STEPS);\n\n    vec2 pStart = uv + v * (1.0 - refZ);\n    vec2 dp = -v * dz;\n\n    float z = 1.0;\n    vec2 p = pStart;\n    float prevDiff = 1.0;\n    vec2 prevP = p;\n    float hitD = 0.0;\n\n    for (int i = 0; i < STEPS; i++) {\n        float d = texture2D(uDepth, clamp(p, 0.003, 0.997)).g;\n        float diff = z - d;\n        if (diff <= 0.0) {\n            float t = clamp(prevDiff / max(prevDiff - diff, 0.0001), 0.0, 1.0);\n            p = mix(prevP, p, t);\n            hitD = texture2D(uDepth, clamp(p, 0.003, 0.997)).g;\n            outDepth = hitD;\n            return clamp(p, 0.003, 0.997);\n        }\n        prevDiff = diff;\n        prevP = p;\n        p += dp;\n        z -= dz;\n    }\n    outDepth = texture2D(uDepth, clamp(p, 0.003, 0.997)).g;\n    return clamp(p, 0.003, 0.997);\n}\n\n// Soft bokeh / dust mote layer\nfloat dustLayer(vec2 uv, float scale, float speedX, float speedY, float time, float seed, float density) {\n    vec2 p = uv * vec2(scale * 0.5625, scale);\n    p.x += time * speedX + sin(time * 0.32 + uv.y * 2.8 + seed) * 0.22;\n    p.y += time * speedY;\n    vec2 cell = floor(p);\n    vec2 f = fract(p);\n    vec2 rnd = hash22(cell + seed);\n    if (rnd.x < density) return 0.0;\n    vec2 center = 0.18 + 0.64 * rnd;\n    center.x += 0.12 * sin(time * (0.65 + rnd.y) + rnd.x * 14.0);\n    center.y += 0.10 * cos(time * (0.55 + rnd.x) + rnd.y * 14.0);\n    float d = length(f - center);\n    float radius = mix(0.030, 0.092, fract(rnd.x * 19.7));\n    float dotVal = smoothstep(radius, radius * 0.10, d);\n    float twinkle = 0.55 + 0.45 * sin(time * (1.5 + rnd.y * 2.4) + rnd.x * 28.0);\n    return dotVal * twinkle;\n}\n\n// Single press camera flash with radial bloom + subtle 4-point lens flare\nfloat pressFlash(vec2 uv, vec2 pos, float time, float period, float offset) {\n    float cyc = mod(time + offset, period);\n    float dur = 0.34;\n    if (cyc > dur) return 0.0;\n    float normT = cyc / dur;\n    // Instant crisp pop, smooth exponential decay\n    float env = smoothstep(0.0, 0.06, normT) * exp(-normT * 5.2);\n    vec2 d = (uv - pos) * vec2(0.5625, 1.0);\n    float r = length(d);\n    float core = exp(-r * r * 320.0);\n    float bloom = exp(-r * 10.5) * 0.65;\n    float hStreak = exp(-abs(d.y) * 95.0) * exp(-abs(d.x) * 9.0) * 0.55;\n    float vStreak = exp(-abs(d.x) * 115.0) * exp(-abs(d.y) * 15.0) * 0.35;\n    return (core * 1.4 + bloom + hStreak + vStreak) * env;\n}\n\n\n// ---- v1.2 Sleeping Trump: wet saliva strand on a 6-node Verlet rope (left mouth corner) ----\nconst vec2 DROOL_ANCHOR = vec2(0.4570, 0.4790); // viewer's LEFT lower corner of the open mouth (image UV)\nconst float DROOL_ASP = 0.5625;                // image aspect: x UV -> height units\n\n\nvec2 droolA(vec2 p) { return vec2(p.x * DROOL_ASP, p.y); }\n\nvec2 droolCR(vec2 p0, vec2 p1, vec2 p2, vec2 p3, float t) {\n    float t2 = t * t;\n    float t3 = t2 * t;\n    return 0.5 * ((2.0 * p1) + (-p0 + p2) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);\n}\n\nvec2 droolNode(int i) {\n    if (i <= 0) return uDroolPts[0];\n    if (i == 1) return uDroolPts[1];\n    if (i == 2) return uDroolPts[2];\n    if (i == 3) return uDroolPts[3];\n    if (i == 4) return uDroolPts[4];\n    return uDroolPts[5];\n}\n\n// Catmull-Rom through the 6 nodes, parameter s in [0, 5]\nvec2 droolSpline(float s) {\n    s = clamp(s, 0.0, 5.0);\n    int seg = int(floor(min(s, 4.999)));\n    float t = s - float(seg);\n    vec2 p1 = droolNode(seg);\n    vec2 p2 = droolNode(seg + 1);\n    vec2 p0 = (seg == 0) ? p1 : droolNode(seg - 1);\n    vec2 p3 = (seg >= 4) ? (2.0 * p2 - p1) : droolNode(seg + 2);\n    return droolCR(p0, p1, p2, p3, t);\n}\n\n// returns signed lateral distance (height units), arc-length param t, closest point, unit tangent\nfloat gBeyond = 0.0;\nvoid droolSDF(vec2 q, out float dist, out float tArc, out vec2 closest, out vec2 tang, out float totalLen) {\n    vec2 P = droolA(q);\n    float best = 1e3;\n    float bestS = 0.0;\n    vec2 bestC = vec2(0.0);\n    vec2 bestT = vec2(0.0, 1.0);\n    float acc = 0.0;\n    float bestArc = 0.0;\n    vec2 prev = droolA(droolSpline(0.0));\n    const int SUB = 4;\n    for (int k = 1; k <= 20; k++) {\n        float s = float(k) / float(SUB);\n        vec2 cur = droolA(droolSpline(s));\n        vec2 e = cur - prev;\n        float el = length(e);\n        float h = clamp(dot(P - prev, e) / max(dot(e, e), 1e-9), 0.0, 1.0);\n        vec2 c = prev + e * h;\n        float d = length(P - c);\n        if (d < best) {\n            best = d;\n            bestC = c;\n            bestT = e / max(el, 1e-7);\n            bestS = (float(k - 1) + h) / float(SUB);\n            bestArc = acc + el * h;\n        }\n        acc += el;\n        prev = cur;\n    }\n    totalLen = acc;\n    tArc = clamp(bestArc / max(acc, 1e-5), 0.0, 1.0);\n    vec2 endP = droolA(droolSpline(5.0));\n    vec2 endT = endP - droolA(droolSpline(4.75));\n    endT /= max(length(endT), 1e-6);\n    gBeyond = max(0.0, dot(P - endP, endT));\n    // signed: positive on the right side of the tangent (tangent x normal)\n    vec2 n = vec2(bestT.y, -bestT.x);\n    dist = dot(P - bestC, n);\n    closest = bestC;\n    tang = bestT;\n}\n\nfloat droolRadius(float t, float thin) {\n    // meniscus bridge at the lip -> delicate filament -> elongated teardrop bead\n    float r = mix(0.0044, 0.00165, smoothstep(0.0, 0.17, t));\n    r *= thin;\n    float neck = smoothstep(0.74, 0.86, t);\n    float beadR = 0.0050 / max(thin, 0.6) * 0.92 + 0.0006;\n    float bulb = mix(r, beadR, neck);\n    // rounded bottom of the bead\n    float endRound = sqrt(max(0.0, 1.0 - pow(clamp((t - 0.93) / 0.075, 0.0, 1.0), 2.0)));\n    bulb = mix(bulb, bulb * endRound, smoothstep(0.93, 1.0, t));\n    return max(bulb, 0.0004);\n}\n\nvec3 drawDrool(vec3 col, vec2 imgUv, float time) {\n    vec2 q = imgUv - DROOL_ANCHOR;\n    // bounding box around the rope\n    vec2 mn = uDroolPts[0];\n    vec2 mx = uDroolPts[0];\n    for (int i = 1; i < 6; i++) {\n        mn = min(mn, droolNode(i));\n        mx = max(mx, droolNode(i));\n    }\n    vec2 qa = droolA(q);\n    float lipD = length(qa);\n    float lip = exp(-lipD * lipD / 0.0000035);\n    if (q.x < mn.x - 0.020 || q.x > mx.x + 0.020 || q.y < mn.y - 0.012 || q.y > mx.y + 0.016) {\n        return col + vec3(1.0, 0.97, 0.92) * lip * 0.22;\n    }\n\n    float dist, t, totalLen;\n    vec2 closest, tang;\n    droolSDF(q, dist, t, closest, tang, totalLen);\n\n    float stretch = clamp(uDroolLen - 1.0, 0.0, 0.6);\n    float thin = 1.0 / sqrt(1.0 + stretch * 1.1); // volume conservation\n    float r = droolRadius(t, thin);\n    // clip anything behind the root plane (prevents stray column above the lip)\n    vec2 stP = droolA(uDroolPts[0]);\n    vec2 stT = droolA(droolSpline(0.3)) - stP;\n    stT /= max(length(stT), 1e-6);\n    float behind = max(0.0, -dot(droolA(q) - stP, stT) - 0.0012);\n    float ad = length(vec2(dist, max(gBeyond, behind)));\n\n    // soft cast shadow on the skin, offset down-right (light from upper-left)\n    {\n        float sd, st, sl;\n        vec2 sc, stg;\n        vec2 shadowOff = vec2(0.0022 / DROOL_ASP, 0.0032);\n        droolSDF(q - shadowOff, sd, st, sc, stg, sl);\n        float sr = droolRadius(st, thin);\n        float shadow = (1.0 - smoothstep(sr * 0.4, sr * 2.6, abs(sd))) * smoothstep(0.04, 0.25, st);\n        col *= 1.0 - 0.09 * shadow * (1.0 - smoothstep(0.0, 0.004, gBeyond));\n    }\n\n    float aa = 0.00055; // ~1 px softness at 2K\n    float mask = 1.0 - smoothstep(r - aa, r + aa, ad);\n    if (mask <= 0.001) {\n        return col + vec3(1.0, 0.97, 0.92) * lip * 0.22;\n    }\n\n    float u = clamp(dist / r, -1.0, 1.0);           // across-strand coordinate\n    float nz = sqrt(max(0.0, 1.0 - u * u));         // cylinder height\n    vec2 nrm = vec2(tang.y, -tang.x);               // lateral normal (aspect space)\n    float bead = smoothstep(0.78, 0.90, t);\n\n    // refraction: cylinder lens magnifies/bends the background; bulb acts as a spherical lens\n    float lens = mix(0.62, 0.95, bead);\n    vec2 refrA = nrm * u * r * lens * 1.35;\n    // spherical component along the strand inside the bead\n    float along = 0.0;\n    refrA += tang * along;\n    vec2 refrUv = vec2(refrA.x / DROOL_ASP, refrA.y);\n    vec3 bg = texture2D(uSceneA, clamp(imgUv + refrUv, 0.003, 0.997)).rgb;\n    // slight chromatic separation at the edges\n    vec3 bgR = texture2D(uSceneA, clamp(imgUv + refrUv * 1.08, 0.003, 0.997)).rgb;\n    vec3 bgB = texture2D(uSceneA, clamp(imgUv + refrUv * 0.92, 0.003, 0.997)).rgb;\n    bg = vec3(bgR.r, bg.g, bgB.b);\n\n    // clear saliva: mostly the refracted background, faint cool glossy tint, slightly brighter\n    vec3 body = bg * vec3(1.03, 1.035, 1.05) + vec3(0.012, 0.014, 0.018);\n    // absorption/darkening toward grazing edges (Fresnel + thickness), subtle\n    float fres = pow(1.0 - nz, 3.0);\n    body *= 1.0 - 0.28 * fres;\n    // thin bright Fresnel rim right at the silhouette, light side stronger\n    float rim = smoothstep(0.80, 0.98, abs(u)) * (1.0 - smoothstep(0.98, 1.0, abs(u)));\n    float lightSide = smoothstep(0.1, -0.7, u);\n    body += vec3(0.9, 0.92, 0.95) * rim * (0.10 + 0.22 * lightSide);\n\n    vec3 outc = mix(col, body, mask * mix(0.86, 0.92, bead));\n\n    // crisp narrow specular streak on the light-facing (left) side of the filament\n    float streak = exp(-pow((u + 0.48) / 0.17, 2.0));\n    float streakFade = smoothstep(0.03, 0.12, t) * (1.0 - bead * 0.55);\n    outc += vec3(1.0, 0.985, 0.95) * mask * streak * streakFade * 0.34;\n\n    // bead: pinpoint specular on upper-left curve + soft caustic at lower-right rim\n    vec2 beadC = droolA(droolSpline(4.72));\n    float beadR = 0.0050;\n    vec2 rel = (qa - beadC);\n    // local frame of bead\n    vec2 bt = droolA(droolSpline(5.0)) - droolA(droolSpline(4.4));\n    bt /= max(length(bt), 1e-6);\n    vec2 bn = vec2(bt.y, -bt.x);\n    vec2 bl = vec2(dot(rel, bn), dot(rel, bt)) / beadR;\n    float pin = exp(-dot(bl - vec2(-0.36, -0.40), bl - vec2(-0.36, -0.40)) * 16.0);\n    float caustic = exp(-dot(bl - vec2(0.42, 0.55), bl - vec2(0.42, 0.55)) * 7.0);\n    float beadMask = mask * bead;\n    outc += vec3(1.0, 0.99, 0.96) * beadMask * pin * 0.85;\n    outc += vec3(1.0, 0.95, 0.88) * beadMask * caustic * 0.22;\n\n    // wet meniscus sheen at the lip root\n    outc += vec3(1.0, 0.97, 0.92) * lip * 0.22;\n    return outc;\n}\n\n\nvec3 renderTrump(vec2 uv, vec2 tilt, float time, float fxOn) {\n    float dA = 0.0;\n    vec2 pUv = parallaxUvA(uv, tilt, dA);\n    vec3 col = texture2D(uSceneA, pUv).rgb;\n\n    if (fxOn > 0.5) {\n        // 1. Press camera flashes in the upper-background crowd (behind Trump)\n        vec2 bgUv = uv - tilt * vec2(0.022, 0.014);\n        float behindHero = 1.0 - smoothstep(0.28, 0.48, dA);\n\n        float f1 = pressFlash(bgUv, vec2(0.61, 0.205), time, 2.9, 1.80); // Raised phone camera!\n        float f2 = pressFlash(bgUv, vec2(0.14, 0.215), time, 3.7, 0.45);\n        float f3 = pressFlash(bgUv, vec2(0.84, 0.235), time, 4.3, 2.95);\n        float f4 = pressFlash(bgUv, vec2(0.35, 0.235), time, 3.3, 1.15);\n        float f5 = pressFlash(bgUv, vec2(0.75, 0.265), time, 4.9, 3.85);\n        float f6 = pressFlash(bgUv, vec2(0.25, 0.270), time, 5.3, 2.15);\n        float f7 = pressFlash(bgUv, vec2(0.49, 0.255), time, 3.9, 0.90);\n\n        float totalFlash = f1 + f2 + f3 + f4 + f5 + f6 + f7;\n        // Crisp warm-white flash behind Trump + subtle optical lens bleed over edges\n        col += vec3(1.00, 0.97, 0.90) * totalFlash * (0.28 + 0.72 * behindHero) * 0.95;\n\n        // Subtle ambient flash pulse across the upper room when any flash pops\n        float flashRoomPulse = clamp(\n            exp(-mod(time + 1.80, 2.9) * 14.0) +\n            exp(-mod(time + 0.45, 3.7) * 14.0) +\n            exp(-mod(time + 2.95, 4.3) * 14.0) +\n            exp(-mod(time + 1.15, 3.3) * 14.0),\n            0.0, 1.0\n        );\n        col += vec3(0.06, 0.055, 0.048) * flashRoomPulse * smoothstep(0.65, 0.10, uv.y);\n\n        // 2. Warm studio dust / golden bokeh motes in 3D parallax depth\n        float faceClear = smoothstep(0.11, 0.30, length((uv - vec2(0.44, 0.42)) * vec2(1.0, 1.35)));\n        vec2 dustMidUv = uv - tilt * vec2(0.012, 0.008);\n        vec2 dustNearUv = uv + tilt * vec2(0.036, 0.024);\n        float dMid = dustLayer(dustMidUv, 15.0, 0.03, -0.07, time, 17.3, 0.68);\n        float dNear = dustLayer(dustNearUv, 10.5, 0.05, -0.11, time, 61.9, 0.74);\n        col += vec3(1.00, 0.87, 0.56) * (dMid * 0.42 + dNear * 0.58) * (0.25 + 0.75 * faceClear);\n\n        // 3. Tilt-reactive specular & rim highlight across foreground microphones, glass & scene\n        float fgMask = smoothstep(0.66, 0.90, dA);\n        float specBand = exp(-pow((uv.x - (0.50 + tilt.x * 0.48)) * 3.4, 2.0));\n        float micEdge = smoothstep(0.50, 0.95, uv.y) * fgMask;\n        // Edge detection on depth for crisp rim glints on mic barrels & glass rim\n        float dRight = texture2D(uDepth, clamp(pUv + vec2(0.004, 0.0), 0.003, 0.997)).r;\n        float dUp    = texture2D(uDepth, clamp(pUv + vec2(0.0, -0.003), 0.003, 0.997)).r;\n        float rimGrad = clamp(length(vec2(dRight - dA, dUp - dA)) * 14.0, 0.0, 1.0);\n        col += vec3(1.00, 0.92, 0.74) * (micEdge * specBand * 0.14 + rimGrad * fgMask * (0.12 + 0.24 * specBand));\n    }\n\n    // drool stays glued to the lip: evaluate in Trump's parallaxed image coordinates\n    col = drawDrool(col, pUv, time);\n\n    return col;\n}\n\nvec3 renderPutin(vec2 uv, vec2 tilt, float time, float fxOn) {\n    float dB = 0.0;\n    vec2 pUv = parallaxUvB(uv, tilt, dB);\n    vec3 col = texture2D(uSceneB, pUv).rgb;\n\n    if (fxOn > 0.5) {\n        // 1. Angled, tilt-reactive volumetric dusty sunbeams (god-rays) from upper-right barred window\n        vec2 winOrigin = vec2(0.89, 0.03) - tilt * vec2(0.022, 0.014);\n        vec2 rel = uv - winOrigin;\n        // Diagonal direction down-left across cell, subtly reactive to tilt\n        vec2 rayDir = normalize(vec2(-0.66 - tilt.x * 0.14, 0.75 + tilt.y * 0.06));\n        float along = dot(rel, rayDir);\n        float perp = rel.x * (-rayDir.y) + rel.y * rayDir.x;\n\n        float inCone = smoothstep(-0.02, 0.12, along) * exp(-max(0.0, along) * 1.45);\n        float coneWidth = 0.09 + max(0.0, along) * 0.36;\n        float beamProfile = exp(-pow(perp / max(coneWidth, 0.05), 2.0));\n\n        // Window bar slat shafts + slowly drifting volumetric dust haze\n        float slats = 0.62 + 0.38 * sin(perp * 36.0 - tilt.x * 3.5);\n        float haze = 0.68 + 0.32 * fbm(uv * vec2(3.2, 4.2) + vec2(time * 0.04, -time * 0.05));\n        float notOnBar = 1.0 - smoothstep(0.76, 0.92, dB);\n        float sunbeam = inCone * beamProfile * slats * haze * notOnBar;\n\n        col += vec3(1.00, 0.91, 0.72) * sunbeam * 0.34;\n\n        // 2. Organic warm-amber flicker/glow on overhead caged ceiling lightbulb (top-center-right)\n        vec2 bulbPos = vec2(0.605, 0.088) - tilt * vec2(0.022, 0.014);\n        vec2 bDelta = (uv - bulbPos) * vec2(0.5625, 1.0);\n        float bDist = length(bDelta);\n        float flicker = 0.85\n            + 0.07 * sin(time * 5.7)\n            + 0.045 * sin(time * 14.3 + 1.2)\n            + 0.035 * sin(time * 28.9 + 0.4);\n        float bulbCore = exp(-bDist * bDist * 520.0);\n        float bulbHalo = exp(-bDist * 7.5) * 0.45;\n        float bulbVis = 1.0 - smoothstep(0.24, 0.42, dB);\n        col += (vec3(1.00, 0.78, 0.36) * bulbCore * 0.65 + vec3(1.00, 0.56, 0.16) * bulbHalo * 0.58) * flicker * bulbVis;\n\n        // 3. Floating backlit cell dust motes drifting through the sunbeams in 3D parallax depth\n        vec2 dustFarUv = uv - tilt * vec2(0.014, 0.009);\n        vec2 dustNearUv = uv + tilt * vec2(0.038, 0.024);\n        float dmFar = dustLayer(dustFarUv, 18.0, -0.04, 0.06, time, 29.4, 0.64);\n        float dmNear = dustLayer(dustNearUv, 12.0, -0.06, 0.09, time, 83.7, 0.72);\n        // Dust shines brightest inside the diagonal sunbeams and near the overhead bulb\n        float lightBoost = 0.32 + 1.45 * clamp(sunbeam * 2.2 + bulbHalo * 1.2, 0.0, 1.0);\n        float faceClearB = smoothstep(0.09, 0.25, length((uv - vec2(0.42, 0.43)) * vec2(1.0, 1.3)));\n        col += vec3(1.00, 0.90, 0.68) * (dmFar * 0.52 + dmNear * 0.65) * lightBoost * (0.35 + 0.65 * faceClearB);\n\n        // 4. Subtle metallic edge glint shifting on foreground rusted bars, padlock, mug & bowl on tilt\n        float fgMetal = smoothstep(0.56, 0.90, dB);\n        float dRight = texture2D(uDepth, clamp(pUv + vec2(0.004, 0.0), 0.003, 0.997)).g;\n        float dDown  = texture2D(uDepth, clamp(pUv + vec2(0.0, 0.003), 0.003, 0.997)).g;\n        float edgeGrad = clamp(length(vec2(dRight - dB, dDown - dB)) * 15.0, 0.0, 1.0);\n        float metalSweep = exp(-pow((uv.y * 0.85 - uv.x * 0.65 - (0.35 + tilt.x * 0.55 - tilt.y * 0.35)) * 3.8, 2.0));\n        col += vec3(0.95, 0.84, 0.68) * fgMetal * (edgeGrad * (0.14 + 0.34 * metalSweep) + metalSweep * 0.10);\n    }\n\n    return col;\n}\n\nvoid main() {\n    vec2 uv = coverUv(vUv, uRes);\n    vec2 tilt = clamp(uTilt, -1.0, 1.0) * uStrength;\n\n    float localFlip = 0.0;\n    float transZone = 0.0;\n    float ribPhase = 0.0;\n\n    if (uMode < 0.5) {\n        // Mode 0: Lenticular micro-prism flip (Trump <-> Putin)\n        float rawFlip = smoothstep(-0.34, 0.34, uTilt.x);\n        transZone = 4.0 * rawFlip * (1.0 - rawFlip);\n        ribPhase = sin(uv.x * 360.0 + uTilt.x * 28.0);\n        localFlip = clamp(rawFlip + ribPhase * 0.13 * transZone, 0.0, 1.0);\n    } else if (uMode < 1.5) {\n        // Mode 1: Trump Only 3D\n        localFlip = 0.0;\n    } else {\n        // Mode 2: Putin Only 3D\n        localFlip = 1.0;\n    }\n\n    vec3 colA = vec3(0.0);\n    vec3 colB = vec3(0.0);\n\n    if (localFlip < 0.995) {\n        colA = renderTrump(uv, tilt, uTime, uEffects);\n    }\n    if (localFlip > 0.005) {\n        colB = renderPutin(uv, tilt, uTime, uEffects);\n    }\n\n    vec3 col = mix(colA, colB, localFlip);\n\n    // Physical lenticular micro-ribbed prism shimmer & chromatic specular glint during crossfade\n    if (transZone > 0.01) {\n        float prismScale = mix(0.45, 1.0, uEffects);\n        float prismWave = pow(max(0.0, ribPhase * 0.5 + 0.5), 3.0);\n        float sweepBand = exp(-pow((uv.x - (0.5 - uTilt.x * 1.15)) * 3.0, 2.0));\n        vec3 prismTint = vec3(\n            0.70 + 0.30 * sin(uv.x * 52.0 + uTilt.x * 15.0),\n            0.70 + 0.30 * sin(uv.x * 52.0 + uTilt.x * 15.0 + 2.09),\n            0.70 + 0.30 * sin(uv.x * 52.0 + uTilt.x * 15.0 + 4.18)\n        );\n        col += mix(vec3(1.0, 0.94, 0.82), prismTint, 0.38) * (prismWave * 0.12 + sweepBand * 0.22) * transZone * prismScale;\n        col.r += 0.028 * transZone * prismWave * prismScale;\n        col.b += 0.024 * transZone * (1.0 - prismWave) * prismScale;\n    }\n\n    // --- 3D floating F\u00b7R\u00b7I\u00b7E\u00b7N\u00b7D\u00b7S title layer (foreground plane, depth ~0.88) ---\n    if (uTitleStyle < 1.5) {\n        vec2 tShift = tilt * vec2(0.046, 0.030);\n        vec2 tUv = uv - tShift;\n        vec2 shOff = vec2(0.0045, 0.0075) + tilt * vec2(0.0070, 0.0045);\n        vec4 tS = (uTitleStyle < 0.5) ? texture2D(uTitleDots, clamp(tUv - shOff, 0.001, 0.999))\n                                     : texture2D(uTitleGold, clamp(tUv - shOff, 0.001, 0.999));\n        vec4 tC = (uTitleStyle < 0.5) ? texture2D(uTitleDots, clamp(tUv, 0.001, 0.999))\n                                     : texture2D(uTitleGold, clamp(tUv, 0.001, 0.999));\n        float shadowA = max(tS.a - tC.a * 0.85, 0.0);\n        col *= 1.0 - 0.38 * shadowA;\n\n        vec3 tRgb = tC.rgb;\n        float sweepPos = 0.5 + uTilt.x * 0.62 + sin(uTime * 0.6) * 0.10;\n        float sd = tUv.x * 1.05 + (tUv.y - 0.896) * 1.6 - sweepPos;\n        float sweep = exp(-pow(sd * 6.0, 2.0));\n        float sweep2 = exp(-pow((sd - 0.07) * 22.0, 2.0));\n        if (uTitleStyle < 0.5) {\n            tRgb += vec3(1.0, 0.98, 0.92) * (sweep * 0.30 + sweep2 * 0.35);\n        } else {\n            vec3 irid = vec3(\n                0.95 + 0.10 * sin(tUv.x * 10.0 + uTilt.x * 6.0),\n                0.90 + 0.10 * sin(tUv.x * 10.0 + uTilt.x * 6.0 + 1.9),\n                0.78 + 0.14 * sin(tUv.x * 10.0 + uTilt.x * 6.0 + 3.8)\n            );\n            tRgb += mix(vec3(1.0, 0.95, 0.75), irid, 0.35) * (sweep * 0.42 + sweep2 * 0.45);\n        }\n        col = mix(col, tRgb, clamp(tC.a, 0.0, 1.0));\n    }\n\n    // Subtle organic photographic grain + gentle cinematic vignette\n    float grain = (hash12(gl_FragCoord.xy + fract(uTime) * 137.0) - 0.5) * 0.018;\n    col += grain;\n    float vig = 1.0 - 0.24 * dot((vUv - 0.5) * vec2(1.05, 1.12), (vUv - 0.5) * vec2(1.05, 1.12));\n    col *= clamp(vig, 0.72, 1.0);\n\n    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);\n}\n";
+  const FRAG_SRC = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n\nvarying vec2 vUv;\n\nuniform sampler2D uSceneA; // Trump 2K\nuniform sampler2D uSceneB; // Putin 2K\nuniform sampler2D uDepth;  // R = Trump depth, G = Putin depth\n\nuniform vec2 uRes;\nuniform vec2 uTilt;       // x in [-1, 1], y in [-1, 1]\nuniform float uTime;\nuniform float uStrength;  // 0.5 .. 1.5\nuniform float uMode;      // 0.0 = Lenticular, 1.0 = Trump Only, 2.0 = Putin Only\nuniform float uEffects;   // 0.0 = Off, 1.0 = On\nuniform sampler2D uTitleDots; // F·R·I·E·N·D·S sitcom style (RGBA)\nuniform sampler2D uTitleGold; // FRIENDS luxury gold (RGBA)\nuniform float uTitleStyle;    // 0.0 = F·R·I·E·N·D·S, 1.0 = Gold, 2.0 = Off\n\nfloat hash12(vec2 p) {\n    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n    p3 += dot(p3, p3.yzx + 33.33);\n    return fract((p3.x + p3.y) * p3.z);\n}\n\nvec2 hash22(vec2 p) {\n    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));\n    p3 += dot(p3, p3.yzx + 33.33);\n    return fract((p3.xx + p3.yz) * p3.zy);\n}\n\nfloat vnoise(vec2 p) {\n    vec2 i = floor(p);\n    vec2 f = fract(p);\n    vec2 u = f * f * (3.0 - 2.0 * f);\n    float a = hash12(i);\n    float b = hash12(i + vec2(1.0, 0.0));\n    float c = hash12(i + vec2(0.0, 1.0));\n    float d = hash12(i + vec2(1.0, 1.0));\n    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);\n}\n\nfloat fbm(vec2 p) {\n    float v = 0.0;\n    float a = 0.5;\n    mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);\n    for (int i = 0; i < 4; i++) {\n        v += a * vnoise(p);\n        p = rot * p * 2.03 + vec2(17.1, 31.7);\n        a *= 0.5;\n    }\n    return v;\n}\n\nvec2 coverUv(vec2 screenUv, vec2 res) {\n    float screenAsp = res.x / max(res.y, 1.0);\n    float imgAsp = 0.5625; // 9:16\n    vec2 uv = screenUv - 0.5;\n    if (screenAsp > imgAsp) {\n        uv.y *= imgAsp / screenAsp;\n    } else {\n        uv.x *= screenAsp / imgAsp;\n    }\n    // Gentle zoom margin so parallax never hits texture borders\n    uv *= 0.91;\n    return uv + 0.5;\n}\n\n// 14-step Parallax Occlusion Mapping (POM) for clean 4-plane depth without halo tears\nvec2 parallaxUvA(vec2 uv, vec2 tilt, out float outDepth) {\n    vec2 v = tilt * vec2(0.048, 0.032);\n    float refZ = 0.46;\n    const int STEPS = 20;\n    float dz = 1.0 / float(STEPS);\n\n    vec2 pStart = uv + v * (1.0 - refZ);\n    vec2 dp = -v * dz;\n\n    float z = 1.0;\n    vec2 p = pStart;\n    float prevDiff = 1.0;\n    vec2 prevP = p;\n    float hitD = 0.0;\n\n    for (int i = 0; i < STEPS; i++) {\n        float d = texture2D(uDepth, clamp(p, 0.003, 0.997)).r;\n        float diff = z - d;\n        if (diff <= 0.0) {\n            float t = clamp(prevDiff / max(prevDiff - diff, 0.0001), 0.0, 1.0);\n            p = mix(prevP, p, t);\n            hitD = texture2D(uDepth, clamp(p, 0.003, 0.997)).r;\n            outDepth = hitD;\n            return clamp(p, 0.003, 0.997);\n        }\n        prevDiff = diff;\n        prevP = p;\n        p += dp;\n        z -= dz;\n    }\n    outDepth = texture2D(uDepth, clamp(p, 0.003, 0.997)).r;\n    return clamp(p, 0.003, 0.997);\n}\n\nvec2 parallaxUvB(vec2 uv, vec2 tilt, out float outDepth) {\n    vec2 v = tilt * vec2(0.052, 0.034);\n    float refZ = 0.42;\n    const int STEPS = 20;\n    float dz = 1.0 / float(STEPS);\n\n    vec2 pStart = uv + v * (1.0 - refZ);\n    vec2 dp = -v * dz;\n\n    float z = 1.0;\n    vec2 p = pStart;\n    float prevDiff = 1.0;\n    vec2 prevP = p;\n    float hitD = 0.0;\n\n    for (int i = 0; i < STEPS; i++) {\n        float d = texture2D(uDepth, clamp(p, 0.003, 0.997)).g;\n        float diff = z - d;\n        if (diff <= 0.0) {\n            float t = clamp(prevDiff / max(prevDiff - diff, 0.0001), 0.0, 1.0);\n            p = mix(prevP, p, t);\n            hitD = texture2D(uDepth, clamp(p, 0.003, 0.997)).g;\n            outDepth = hitD;\n            return clamp(p, 0.003, 0.997);\n        }\n        prevDiff = diff;\n        prevP = p;\n        p += dp;\n        z -= dz;\n    }\n    outDepth = texture2D(uDepth, clamp(p, 0.003, 0.997)).g;\n    return clamp(p, 0.003, 0.997);\n}\n\n// Soft bokeh / dust mote layer\nfloat dustLayer(vec2 uv, float scale, float speedX, float speedY, float time, float seed, float density) {\n    vec2 p = uv * vec2(scale * 0.5625, scale);\n    p.x += time * speedX + sin(time * 0.32 + uv.y * 2.8 + seed) * 0.22;\n    p.y += time * speedY;\n    vec2 cell = floor(p);\n    vec2 f = fract(p);\n    vec2 rnd = hash22(cell + seed);\n    if (rnd.x < density) return 0.0;\n    vec2 center = 0.18 + 0.64 * rnd;\n    center.x += 0.12 * sin(time * (0.65 + rnd.y) + rnd.x * 14.0);\n    center.y += 0.10 * cos(time * (0.55 + rnd.x) + rnd.y * 14.0);\n    float d = length(f - center);\n    float radius = mix(0.030, 0.092, fract(rnd.x * 19.7));\n    float dotVal = smoothstep(radius, radius * 0.10, d);\n    float twinkle = 0.55 + 0.45 * sin(time * (1.5 + rnd.y * 2.4) + rnd.x * 28.0);\n    return dotVal * twinkle;\n}\n\n// Single press camera flash with radial bloom + subtle 4-point lens flare\nfloat pressFlash(vec2 uv, vec2 pos, float time, float period, float offset) {\n    float cyc = mod(time + offset, period);\n    float dur = 0.34;\n    if (cyc > dur) return 0.0;\n    float normT = cyc / dur;\n    // Instant crisp pop, smooth exponential decay\n    float env = smoothstep(0.0, 0.06, normT) * exp(-normT * 5.2);\n    vec2 d = (uv - pos) * vec2(0.5625, 1.0);\n    float r = length(d);\n    float core = exp(-r * r * 320.0);\n    float bloom = exp(-r * 10.5) * 0.65;\n    float hStreak = exp(-abs(d.y) * 95.0) * exp(-abs(d.x) * 9.0) * 0.55;\n    float vStreak = exp(-abs(d.x) * 115.0) * exp(-abs(d.y) * 15.0) * 0.35;\n    return (core * 1.4 + bloom + hStreak + vStreak) * env;\n}\n\nvec3 renderTrump(vec2 uv, vec2 tilt, float time, float fxOn) {\n    float dA = 0.0;\n    vec2 pUv = parallaxUvA(uv, tilt, dA);\n    vec3 col = texture2D(uSceneA, pUv).rgb;\n\n    if (fxOn > 0.5) {\n        // 1. Press camera flashes in the upper-background crowd (behind Trump)\n        vec2 bgUv = uv - tilt * vec2(0.022, 0.014);\n        float behindHero = 1.0 - smoothstep(0.28, 0.48, dA);\n\n        float f1 = pressFlash(bgUv, vec2(0.61, 0.205), time, 2.9, 1.80); // Raised phone camera!\n        float f2 = pressFlash(bgUv, vec2(0.14, 0.215), time, 3.7, 0.45);\n        float f3 = pressFlash(bgUv, vec2(0.84, 0.235), time, 4.3, 2.95);\n        float f4 = pressFlash(bgUv, vec2(0.35, 0.235), time, 3.3, 1.15);\n        float f5 = pressFlash(bgUv, vec2(0.75, 0.265), time, 4.9, 3.85);\n        float f6 = pressFlash(bgUv, vec2(0.25, 0.270), time, 5.3, 2.15);\n        float f7 = pressFlash(bgUv, vec2(0.49, 0.255), time, 3.9, 0.90);\n\n        float totalFlash = f1 + f2 + f3 + f4 + f5 + f6 + f7;\n        // Crisp warm-white flash behind Trump + subtle optical lens bleed over edges\n        col += vec3(1.00, 0.97, 0.90) * totalFlash * (0.28 + 0.72 * behindHero) * 0.95;\n\n        // Subtle ambient flash pulse across the upper room when any flash pops\n        float flashRoomPulse = clamp(\n            exp(-mod(time + 1.80, 2.9) * 14.0) +\n            exp(-mod(time + 0.45, 3.7) * 14.0) +\n            exp(-mod(time + 2.95, 4.3) * 14.0) +\n            exp(-mod(time + 1.15, 3.3) * 14.0),\n            0.0, 1.0\n        );\n        col += vec3(0.06, 0.055, 0.048) * flashRoomPulse * smoothstep(0.65, 0.10, uv.y);\n\n        // 2. Warm studio dust / golden bokeh motes in 3D parallax depth\n        float faceClear = smoothstep(0.11, 0.30, length((uv - vec2(0.44, 0.42)) * vec2(1.0, 1.35)));\n        vec2 dustMidUv = uv - tilt * vec2(0.012, 0.008);\n        vec2 dustNearUv = uv + tilt * vec2(0.036, 0.024);\n        float dMid = dustLayer(dustMidUv, 15.0, 0.03, -0.07, time, 17.3, 0.68);\n        float dNear = dustLayer(dustNearUv, 10.5, 0.05, -0.11, time, 61.9, 0.74);\n        col += vec3(1.00, 0.87, 0.56) * (dMid * 0.42 + dNear * 0.58) * (0.25 + 0.75 * faceClear);\n\n        // 3. Tilt-reactive specular & rim highlight across foreground microphones, glass & scene\n        float fgMask = smoothstep(0.66, 0.90, dA);\n        float specBand = exp(-pow((uv.x - (0.50 + tilt.x * 0.48)) * 3.4, 2.0));\n        float micEdge = smoothstep(0.50, 0.95, uv.y) * fgMask;\n        // Edge detection on depth for crisp rim glints on mic barrels & glass rim\n        float dRight = texture2D(uDepth, clamp(pUv + vec2(0.004, 0.0), 0.003, 0.997)).r;\n        float dUp    = texture2D(uDepth, clamp(pUv + vec2(0.0, -0.003), 0.003, 0.997)).r;\n        float rimGrad = clamp(length(vec2(dRight - dA, dUp - dA)) * 14.0, 0.0, 1.0);\n        col += vec3(1.00, 0.92, 0.74) * (micEdge * specBand * 0.14 + rimGrad * fgMask * (0.12 + 0.24 * specBand));\n    }\n\n    return col;\n}\n\nvec3 renderPutin(vec2 uv, vec2 tilt, float time, float fxOn) {\n    float dB = 0.0;\n    vec2 pUv = parallaxUvB(uv, tilt, dB);\n    vec3 col = texture2D(uSceneB, pUv).rgb;\n\n    if (fxOn > 0.5) {\n        // 1. Angled, tilt-reactive volumetric dusty sunbeams (god-rays) from upper-right barred window\n        vec2 winOrigin = vec2(0.89, 0.03) - tilt * vec2(0.022, 0.014);\n        vec2 rel = uv - winOrigin;\n        // Diagonal direction down-left across cell, subtly reactive to tilt\n        vec2 rayDir = normalize(vec2(-0.66 - tilt.x * 0.14, 0.75 + tilt.y * 0.06));\n        float along = dot(rel, rayDir);\n        float perp = rel.x * (-rayDir.y) + rel.y * rayDir.x;\n\n        float inCone = smoothstep(-0.02, 0.12, along) * exp(-max(0.0, along) * 1.45);\n        float coneWidth = 0.09 + max(0.0, along) * 0.36;\n        float beamProfile = exp(-pow(perp / max(coneWidth, 0.05), 2.0));\n\n        // Window bar slat shafts + slowly drifting volumetric dust haze\n        float slats = 0.62 + 0.38 * sin(perp * 36.0 - tilt.x * 3.5);\n        float haze = 0.68 + 0.32 * fbm(uv * vec2(3.2, 4.2) + vec2(time * 0.04, -time * 0.05));\n        float notOnBar = 1.0 - smoothstep(0.76, 0.92, dB);\n        float sunbeam = inCone * beamProfile * slats * haze * notOnBar;\n\n        col += vec3(1.00, 0.91, 0.72) * sunbeam * 0.34;\n\n        // 2. Organic warm-amber flicker/glow on overhead caged ceiling lightbulb (top-center-right)\n        vec2 bulbPos = vec2(0.605, 0.088) - tilt * vec2(0.022, 0.014);\n        vec2 bDelta = (uv - bulbPos) * vec2(0.5625, 1.0);\n        float bDist = length(bDelta);\n        float flicker = 0.85\n            + 0.07 * sin(time * 5.7)\n            + 0.045 * sin(time * 14.3 + 1.2)\n            + 0.035 * sin(time * 28.9 + 0.4);\n        float bulbCore = exp(-bDist * bDist * 520.0);\n        float bulbHalo = exp(-bDist * 7.5) * 0.45;\n        float bulbVis = 1.0 - smoothstep(0.24, 0.42, dB);\n        col += (vec3(1.00, 0.78, 0.36) * bulbCore * 0.65 + vec3(1.00, 0.56, 0.16) * bulbHalo * 0.58) * flicker * bulbVis;\n\n        // 3. Floating backlit cell dust motes drifting through the sunbeams in 3D parallax depth\n        vec2 dustFarUv = uv - tilt * vec2(0.014, 0.009);\n        vec2 dustNearUv = uv + tilt * vec2(0.038, 0.024);\n        float dmFar = dustLayer(dustFarUv, 18.0, -0.04, 0.06, time, 29.4, 0.64);\n        float dmNear = dustLayer(dustNearUv, 12.0, -0.06, 0.09, time, 83.7, 0.72);\n        // Dust shines brightest inside the diagonal sunbeams and near the overhead bulb\n        float lightBoost = 0.32 + 1.45 * clamp(sunbeam * 2.2 + bulbHalo * 1.2, 0.0, 1.0);\n        float faceClearB = smoothstep(0.09, 0.25, length((uv - vec2(0.42, 0.43)) * vec2(1.0, 1.3)));\n        col += vec3(1.00, 0.90, 0.68) * (dmFar * 0.52 + dmNear * 0.65) * lightBoost * (0.35 + 0.65 * faceClearB);\n\n        // 4. Subtle metallic edge glint shifting on foreground rusted bars, padlock, mug & bowl on tilt\n        float fgMetal = smoothstep(0.56, 0.90, dB);\n        float dRight = texture2D(uDepth, clamp(pUv + vec2(0.004, 0.0), 0.003, 0.997)).g;\n        float dDown  = texture2D(uDepth, clamp(pUv + vec2(0.0, 0.003), 0.003, 0.997)).g;\n        float edgeGrad = clamp(length(vec2(dRight - dB, dDown - dB)) * 15.0, 0.0, 1.0);\n        float metalSweep = exp(-pow((uv.y * 0.85 - uv.x * 0.65 - (0.35 + tilt.x * 0.55 - tilt.y * 0.35)) * 3.8, 2.0));\n        col += vec3(0.95, 0.84, 0.68) * fgMetal * (edgeGrad * (0.14 + 0.34 * metalSweep) + metalSweep * 0.10);\n    }\n\n    return col;\n}\n\nvoid main() {\n    vec2 uv = coverUv(vUv, uRes);\n    vec2 tilt = clamp(uTilt, -1.0, 1.0) * uStrength;\n\n    float localFlip = 0.0;\n    float transZone = 0.0;\n    float ribPhase = 0.0;\n\n    if (uMode < 0.5) {\n        // Mode 0: Lenticular micro-prism flip (Trump <-> Putin)\n        float rawFlip = smoothstep(-0.34, 0.34, uTilt.x);\n        transZone = 4.0 * rawFlip * (1.0 - rawFlip);\n        ribPhase = sin(uv.x * 360.0 + uTilt.x * 28.0);\n        localFlip = clamp(rawFlip + ribPhase * 0.13 * transZone, 0.0, 1.0);\n    } else if (uMode < 1.5) {\n        // Mode 1: Trump Only 3D\n        localFlip = 0.0;\n    } else {\n        // Mode 2: Putin Only 3D\n        localFlip = 1.0;\n    }\n\n    vec3 colA = vec3(0.0);\n    vec3 colB = vec3(0.0);\n\n    if (localFlip < 0.995) {\n        colA = renderTrump(uv, tilt, uTime, uEffects);\n    }\n    if (localFlip > 0.005) {\n        colB = renderPutin(uv, tilt, uTime, uEffects);\n    }\n\n    vec3 col = mix(colA, colB, localFlip);\n\n    // Physical lenticular micro-ribbed prism shimmer & chromatic specular glint during crossfade\n    if (transZone > 0.01) {\n        float prismScale = mix(0.45, 1.0, uEffects);\n        float prismWave = pow(max(0.0, ribPhase * 0.5 + 0.5), 3.0);\n        float sweepBand = exp(-pow((uv.x - (0.5 - uTilt.x * 1.15)) * 3.0, 2.0));\n        vec3 prismTint = vec3(\n            0.70 + 0.30 * sin(uv.x * 52.0 + uTilt.x * 15.0),\n            0.70 + 0.30 * sin(uv.x * 52.0 + uTilt.x * 15.0 + 2.09),\n            0.70 + 0.30 * sin(uv.x * 52.0 + uTilt.x * 15.0 + 4.18)\n        );\n        col += mix(vec3(1.0, 0.94, 0.82), prismTint, 0.38) * (prismWave * 0.12 + sweepBand * 0.22) * transZone * prismScale;\n        col.r += 0.028 * transZone * prismWave * prismScale;\n        col.b += 0.024 * transZone * (1.0 - prismWave) * prismScale;\n    }\n\n    // --- 3D floating F·R·I·E·N·D·S title layer (foreground plane, depth ~0.88) ---\n    if (uTitleStyle < 1.5) {\n        vec2 tShift = tilt * vec2(0.046, 0.030);\n        vec2 tUv = uv - tShift;\n        vec2 shOff = vec2(0.0045, 0.0075) + tilt * vec2(0.0070, 0.0045);\n        vec4 tS = (uTitleStyle < 0.5) ? texture2D(uTitleDots, clamp(tUv - shOff, 0.001, 0.999))\n                                     : texture2D(uTitleGold, clamp(tUv - shOff, 0.001, 0.999));\n        vec4 tC = (uTitleStyle < 0.5) ? texture2D(uTitleDots, clamp(tUv, 0.001, 0.999))\n                                     : texture2D(uTitleGold, clamp(tUv, 0.001, 0.999));\n        float shadowA = max(tS.a - tC.a * 0.85, 0.0);\n        col *= 1.0 - 0.38 * shadowA;\n\n        vec3 tRgb = tC.rgb;\n        float sweepPos = 0.5 + uTilt.x * 0.62 + sin(uTime * 0.6) * 0.10;\n        float sd = tUv.x * 1.05 + (tUv.y - 0.896) * 1.6 - sweepPos;\n        float sweep = exp(-pow(sd * 6.0, 2.0));\n        float sweep2 = exp(-pow((sd - 0.07) * 22.0, 2.0));\n        if (uTitleStyle < 0.5) {\n            tRgb += vec3(1.0, 0.98, 0.92) * (sweep * 0.30 + sweep2 * 0.35);\n        } else {\n            vec3 irid = vec3(\n                0.95 + 0.10 * sin(tUv.x * 10.0 + uTilt.x * 6.0),\n                0.90 + 0.10 * sin(tUv.x * 10.0 + uTilt.x * 6.0 + 1.9),\n                0.78 + 0.14 * sin(tUv.x * 10.0 + uTilt.x * 6.0 + 3.8)\n            );\n            tRgb += mix(vec3(1.0, 0.95, 0.75), irid, 0.35) * (sweep * 0.42 + sweep2 * 0.45);\n        }\n        col = mix(col, tRgb, clamp(tC.a, 0.0, 1.0));\n    }\n\n    // Subtle organic photographic grain + gentle cinematic vignette\n    float grain = (hash12(gl_FragCoord.xy + fract(uTime) * 137.0) - 0.5) * 0.018;\n    col += grain;\n    float vig = 1.0 - 0.24 * dot((vUv - 0.5) * vec2(1.05, 1.12), (vUv - 0.5) * vec2(1.05, 1.12));\n    col *= clamp(vig, 0.72, 1.0);\n\n    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);\n}\n";
 
   const canvas = document.getElementById('gl');
   const gl = canvas.getContext('webgl', {
@@ -174,9 +173,7 @@
     fx:     gl.getUniformLocation(prog, 'uEffects'),
     titleDots: gl.getUniformLocation(prog, 'uTitleDots'),
     titleGold: gl.getUniformLocation(prog, 'uTitleGold'),
-    titleStyle: gl.getUniformLocation(prog, 'uTitleStyle'),
-    droolPts: gl.getUniformLocation(prog, 'uDroolPts[0]'),
-    droolLen: gl.getUniformLocation(prog, 'uDroolLen')
+    titleStyle: gl.getUniformLocation(prog, 'uTitleStyle')
   };
 
   function loadTex(unit, src) {
@@ -211,19 +208,7 @@
     dragging: false,
     lockedTime: null,
     ready: false,
-    titleStyle: 0,
-    droolSwing: 0.0,
-    droolVel: 0.0,
-    droolStretch: 0.0,
-    droolStretchVel: 0.0,
-    shakeX: 0.0,
-    shakeY: 0.0,
-    lastFrameMs: 0,
-    prevTargetX: -0.62,
-    prevTargetY: 0.0,
-    prevPtrX: null,
-    prevPtrT: 0,
-    lockedDrool: false
+    titleStyle: 0
   };
 
   function resize() {
@@ -256,21 +241,8 @@
   canvas.addEventListener('pointermove', (e) => {
     if (state.dragging) {
       onPointer(e);
-      const now = performance.now();
-      if (state.prevPtrX !== null) {
-        const dt = Math.max(8, now - state.prevPtrT) / 1000;
-        const vx = (e.clientX - state.prevPtrX) / dt; // px/s
-        const vy = state.prevPtrY !== null ? (e.clientY - state.prevPtrY) / dt : 0;
-        if (Math.abs(vx) > 250 || Math.abs(vy) > 250) {
-          ropeImpulse(Math.max(-0.9, Math.min(0.9, -vx / 2600)), Math.max(-0.5, Math.min(0.6, -vy / 4000)));
-        }
-      }
-      state.prevPtrX = e.clientX;
-      state.prevPtrY = e.clientY;
-      state.prevPtrT = now;
     }
   });
-  canvas.addEventListener('pointerdown', () => { state.prevPtrX = null; state.prevPtrY = null; });
   canvas.addEventListener('pointerup', () => { state.dragging = false; });
   canvas.addEventListener('pointercancel', () => { state.dragging = false; });
 
@@ -341,178 +313,6 @@
   }
   titleBtns.forEach(b => b.addEventListener('click', () => setTitleStyle(Number(b.dataset.title))));
 
-  // ================= v1.2 drool: 6-node Verlet rope =================
-  const rope = {
-    N: 6,
-    L: 0.086,            // rest arc length (image UV height units)
-    asp: 0.5625,
-    px: new Float32Array(6), py: new Float32Array(6),
-    ox: new Float32Array(6), oy: new Float32Array(6),
-    mass: [0, 1.0, 1.0, 1.1, 1.3, 2.2],
-    gvx: 0.0, gvy: 1.0,          // gravity direction in screen space (x right, y down), unit
-    gravSeen: false,
-    lax: 0.0, lay: 0.0,          // smoothed linear acceleration (m/s^2), screen space
-    ix: 0.0, iy: 0.0,            // pending impulse velocity (UV/s) on the lower nodes
-    time: 0,
-    lenRatio: 1.0,
-    inited: false
-  };
-  function ropeReset() {
-    const seg = rope.L / 5;
-    for (let i = 0; i < 6; i++) {
-      rope.px[i] = rope.ox[i] = 0;
-      rope.py[i] = rope.oy[i] = seg * i;
-    }
-    rope.inited = true;
-  }
-  ropeReset();
-
-  function ropeImpulse(vx, vy) {
-    rope.ix += vx;
-    rope.iy += vy;
-  }
-  function shakeImpulse(power) {
-    const p = power || 1.0;
-    const dir = Math.random() < 0.5 ? -1 : 1;
-    // multi-axis whip: sideways lash + downward yank, stronger toward the bead
-    ropeImpulse(dir * 0.40 * p, 0.22 * p);
-    rope.lax += dir * 9.0 * p;
-    rope.lay += 4.0 * p;
-  }
-  document.getElementById('shakeBtn').addEventListener('click', () => shakeImpulse(1.0));
-
-  // gravity direction + linear acceleration from devicemotion
-  const gLow = { x: 0, y: 0, z: 0, init: false };
-  function handleMotion(e) {
-    const g = e.accelerationIncludingGravity;
-    let lx = null, ly = null;
-    if (g && g.x != null) {
-      if (!gLow.init) { gLow.x = g.x; gLow.y = g.y; gLow.z = g.z; gLow.init = true; }
-      const k = 0.12;
-      gLow.x += (g.x - gLow.x) * k; gLow.y += (g.y - gLow.y) * k; gLow.z += (g.z - gLow.z) * k;
-      // measured proper acceleration points "up"; screen down = +device y
-      let dx = -gLow.x, dy = gLow.y;
-      const m = Math.hypot(dx, dy);
-      if (m > 1.5) { rope.gvx = dx / m; rope.gvy = dy / m; rope.gravSeen = true; }
-      if (!(e.acceleration && e.acceleration.x != null)) { lx = g.x - gLow.x; ly = g.y - gLow.y; }
-    }
-    if (e.acceleration && e.acceleration.x != null) { lx = e.acceleration.x; ly = e.acceleration.y; }
-    if (lx != null) {
-      // linear accel -> screen space
-      const sx = lx, sy = -ly;
-      rope.lax += (sx - rope.lax) * 0.6;
-      rope.lay += (sy - rope.lay) * 0.6;
-    }
-  }
-  if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
-    gyroBtn.addEventListener('click', async () => {
-      try { const r = await DeviceMotionEvent.requestPermission(); if (r === 'granted') window.addEventListener('devicemotion', handleMotion, true); } catch (err) {}
-    });
-  } else if (typeof DeviceMotionEvent !== 'undefined') {
-    window.addEventListener('devicemotion', handleMotion, true);
-  }
-
-  function ropeDist(i, j) {
-    return Math.hypot((rope.px[j] - rope.px[i]) * rope.asp, rope.py[j] - rope.py[i]);
-  }
-
-  function stepRope(dt, tiltVelX, tiltVelY, tSec) {
-    if (!rope.inited) ropeReset();
-    dt = Math.min(Math.max(dt, 1 / 240), 1 / 30);
-    const steps = 4;
-    const h = dt / steps;
-    const seg = rope.L / 5;
-    const G = 5.2;          // gravity accel (UV/s^2)
-    const IN = 0.62;        // inertial gain: UV/s^2 per m/s^2  (~6 UV/s^2 per g)
-    const damp = Math.pow(0.972, h * 60); // underdamped: settles in ~1.5-2.5 s
-    for (let s = 0; s < steps; s++) {
-      rope.time += h;
-      // idle living sway: tiny breathing + micro tremor
-      const idleX = Math.sin(rope.time * 1.7) * 0.10 + Math.sin(rope.time * 4.3 + 0.7) * 0.035;
-      const idleY = Math.sin(rope.time * 2.3 + 1.9) * 0.05;
-      // inertial force: saliva lags behind phone acceleration -> opposite sign
-      const fx0 = rope.gvx * G - rope.lax * IN - tiltVelX * 0.55 + idleX;
-      const fy0 = rope.gvy * G - rope.lay * IN - tiltVelY * 0.25 + idleY;
-      for (let i = 1; i < 6; i++) {
-        const w = 0.55 + 0.45 * (i / 5); // lower nodes feel the whip more
-        let vx = (rope.px[i] - rope.ox[i]) * damp;
-        let vy = (rope.py[i] - rope.oy[i]) * damp;
-        if (rope.ix !== 0 || rope.iy !== 0) {
-          vx += rope.ix * (i / 5) * (i / 5) * h * 60 * 0.5;
-          vy += rope.iy * (i / 5) * h * 60 * 0.5;
-        }
-        rope.ox[i] = rope.px[i];
-        rope.oy[i] = rope.py[i];
-        rope.px[i] += vx + fx0 * w * h * h;
-        rope.py[i] += vy + fy0 * w * h * h;
-      }
-      rope.px[0] = 0; rope.py[0] = 0; rope.ox[0] = 0; rope.oy[0] = 0;
-      // soft distance constraints (elastic, viscoelastic saliva)
-      for (let it = 0; it < 5; it++) {
-        for (let i = 0; i < 5; i++) {
-          const j = i + 1;
-          const dx = (rope.px[j] - rope.px[i]) * rope.asp;
-          const dy = rope.py[j] - rope.py[i];
-          const d = Math.hypot(dx, dy) || 1e-6;
-          const wi = i === 0 ? 0 : 1 / rope.mass[i];
-          const wj = 1 / rope.mass[j];
-          const stiff = 0.80;
-          const diff = (d - seg) / d * stiff;
-          const cx = dx * diff, cy = dy * diff;
-          const ws = wi + wj;
-          if (i !== 0) {
-            rope.px[i] += (cx * wi / ws) / rope.asp;
-            rope.py[i] += cy * wi / ws;
-          }
-          rope.px[j] -= (cx * wj / ws) / rope.asp;
-          rope.py[j] -= cy * wj / ws;
-        }
-        // bend resistance: weak spring between i and i+2 keeps filament from kinking sharply
-        for (let i = 0; i < 4; i++) {
-          const j = i + 2;
-          const dx = (rope.px[j] - rope.px[i]) * rope.asp;
-          const dy = rope.py[j] - rope.py[i];
-          const d = Math.hypot(dx, dy) || 1e-6;
-          if (d >= seg * 2) continue;
-          const wi = i === 0 ? 0 : 1 / rope.mass[i];
-          const wj = 1 / rope.mass[j];
-          const diff = (d - seg * 2) / d * 0.10;
-          const cx = dx * diff, cy = dy * diff;
-          const ws = wi + wj;
-          if (i !== 0) { rope.px[i] += (cx * wi / ws) / rope.asp; rope.py[i] += cy * wi / ws; }
-          rope.px[j] -= (cx * wj / ws) / rope.asp;
-          rope.py[j] -= cy * wj / ws;
-        }
-        // hard cap on stretch: total max ~1.5x
-        for (let i = 0; i < 5; i++) {
-          const j = i + 1;
-          const dx = (rope.px[j] - rope.px[i]) * rope.asp;
-          const dy = rope.py[j] - rope.py[i];
-          const d = Math.hypot(dx, dy) || 1e-6;
-          const maxL = seg * 1.55;
-          if (d > maxL) {
-            const k = (d - maxL) / d;
-            if (i === 0) { rope.px[j] -= (dx * k) / rope.asp; rope.py[j] -= dy * k; }
-            else { rope.px[j] -= (dx * k * 0.5) / rope.asp; rope.py[j] -= dy * k * 0.5; rope.px[i] += (dx * k * 0.5) / rope.asp; rope.py[i] += dy * k * 0.5; }
-          }
-        }
-        // keep the strand from whipping up over the lips: soft floor slightly above the root
-        for (let i = 1; i < 6; i++) {
-          const floorY = -0.004 - 0.012 * (i / 5);
-          if (rope.py[i] < floorY) { rope.py[i] = floorY; rope.oy[i] = Math.min(rope.oy[i], rope.py[i] + 0.0005); }
-        }
-      }
-      rope.ix *= 0.0; rope.iy *= 0.0;
-    }
-    rope.lax *= Math.pow(0.86, dt * 60);
-    rope.lay *= Math.pow(0.86, dt * 60);
-    let total = 0;
-    for (let i = 0; i < 5; i++) total += ropeDist(i, i + 1);
-    rope.lenRatio = total / rope.L;
-  }
-
-  const ropeUniform = new Float32Array(12);
-  window.__rope = rope;
   const t0 = performance.now();
   function renderFrame() {
     resize();
@@ -539,15 +339,6 @@
     gl.uniform1f(U.mode, state.mode);
     gl.uniform1f(U.fx, state.effects ? 1.0 : 0.0);
 
-    const wallMs = performance.now();
-    const dt = state.lastFrameMs ? (wallMs - state.lastFrameMs) / 1000 : 1 / 60;
-    state.lastFrameMs = wallMs;
-    const dd = Math.max(dt, 1 / 240);
-    const tiltVelX = (state.curX - state.prevTargetX) / dd;
-    const tiltVelY = (state.curY - state.prevTargetY) / dd;
-    state.prevTargetX = state.curX;
-    state.prevTargetY = state.curY;
-    if (!state.lockedDrool) stepRope(dt, Math.max(-6, Math.min(6, tiltVelX)), Math.max(-6, Math.min(6, tiltVelY)), nowSec);
 
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, texTitleDots);
@@ -556,10 +347,6 @@
     gl.bindTexture(gl.TEXTURE_2D, texTitleGold);
     gl.uniform1i(U.titleGold, 4);
     gl.uniform1f(U.titleStyle, state.titleStyle);
-    gl.uniform2fv(U.droolPts, ropeUniform);
-    for (let i = 0; i < 6; i++) { ropeUniform[i * 2] = rope.px[i]; ropeUniform[i * 2 + 1] = rope.py[i]; }
-    gl.uniform2fv(U.droolPts, ropeUniform);
-    gl.uniform1f(U.droolLen, rope.lenRatio);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
@@ -571,12 +358,6 @@
   window.__setDemoState = (opts) => {
     if (opts.mode !== undefined) setMode(opts.mode);
     if (opts.titleStyle !== undefined) setTitleStyle(opts.titleStyle);
-    if (opts.ropeImpulse) ropeImpulse(opts.ropeImpulse[0], opts.ropeImpulse[1]);
-    if (opts.gravity) { rope.gvx = opts.gravity[0]; rope.gvy = opts.gravity[1]; }
-    if (opts.linAcc) { rope.lax = opts.linAcc[0]; rope.lay = opts.linAcc[1]; }
-    if (opts.stepRope) { for (let k = 0; k < opts.stepRope; k++) stepRope(1 / 60, 0, 0, 0); }
-    if (opts.resetRope) ropeReset();
-    if (opts.droolSwing !== undefined) { state.lockedDrool = true; }
     
     if (opts.tiltX !== undefined) { state.targetX = opts.tiltX; state.curX = opts.tiltX; }
     if (opts.tiltY !== undefined) { state.targetY = opts.tiltY; state.curY = opts.tiltY; }
